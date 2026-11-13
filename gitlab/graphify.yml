@@ -1,0 +1,108 @@
+# Code graphs for every repo (graphify, AST only: no LLM, seconds per repo).
+# Included from ai-docs.yml, so every repo that runs the standard CI gets it.
+#
+#   graphify_impact   On a merge request: builds the graph of the MR head,
+#                     compares it with the default branch's published graph and
+#                     posts ONE comment (edited on re-runs): files reached,
+#                     hubs that grew, removed symbols. Advisory, never blocks.
+#   graphify_publish  On the default branch: rebuilds the graph and publishes
+#                     it to your-group/estate-graph (an Obsidian vault
+#                     ARIA reads; she files ideas/security findings from it).
+#
+# Tokens (group CI variables):
+#   GRAPH_BOT_TOKEN  graph-bot, Reporter + api, unprotected: MR pipelines read
+#                    estate-graph and comment. Reporter cannot push code.
+#   DD_GITLAB_TOKEN  Document Duck, protected: only default-branch pipelines
+#                    push the published graph.
+# Opt out per repo: GRAPHIFY_DISABLED=1.
+
+.graphify_base:
+  stage: test
+  image: python:3.12-slim
+  # After the quality jobs (lint, then security) when the repo includes quality.yml.
+  needs:
+    - { job: secrets_gitleaks, optional: true }
+    - { job: sast_semgrep, optional: true }
+    - { job: vuln_trivy, optional: true }
+    - { job: py_audit, optional: true }
+    - { job: k8s_kubeconform, optional: true }
+  allow_failure: true
+  interruptible: true
+  timeout: 15m
+  variables:
+    GIT_DEPTH: "100"
+    GRAPHIFY_VERSION: "0.9.58"
+    ESTATE_GRAPH: "your-group%2Festate-graph"
+  before_script:
+    - apt-get update >/dev/null && apt-get install -y --no-install-recommends git curl >/dev/null
+    - pip install --quiet "graphifyy==${GRAPHIFY_VERSION}"
+    - export GRAPH_NAME="${CI_PROJECT_PATH##*/}"
+    - |
+      for f in export.py impact.py; do
+        curl -sSf --header "PRIVATE-TOKEN: ${GRAPH_BOT_TOKEN}" \
+          "https://gitlab.example.com/api/v4/projects/${ESTATE_GRAPH}/repository/files/scripts%2F${f}/raw?ref=main" -o "/tmp/${f}"
+      done
+
+.graphify_code_changes: &graphify_code_changes
+  - "**/*.{py,ts,tsx,js,jsx,mjs,cjs,go,rs,java,kt,rb,php,cs,c,h,cpp,hpp,swift,scala,sh}"
+
+graphify_impact:
+  extends: .graphify_base
+  rules:
+    - if: '$GRAPHIFY_DISABLED == "1" || $CI_PROJECT_PATH == "your-group/estate-graph" || $CI_PROJECT_PATH == "your-group/ci-templates"'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_DRAFT != "true"'
+      changes: *graphify_code_changes
+  script:
+    - graphify update . >/dev/null
+    - git fetch -q origin "${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}"
+    - git diff --name-only "origin/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}...HEAD" > /tmp/changed.txt
+    - |
+      curl -sf --header "PRIVATE-TOKEN: ${GRAPH_BOT_TOKEN}" \
+        "https://gitlab.example.com/api/v4/projects/${ESTATE_GRAPH}/repository/files/graphs%2F${GRAPH_NAME}%2Fgraph.json/raw?ref=main" -o /tmp/base.json || rm -f /tmp/base.json
+    - python3 /tmp/impact.py --new graphify-out/graph.json --base /tmp/base.json --changed /tmp/changed.txt > /tmp/impact.md
+    - cat /tmp/impact.md
+    - |
+      python3 - <<'PY'
+      import json, os, urllib.request
+      api = f"https://gitlab.example.com/api/v4/projects/{os.environ['CI_PROJECT_ID']}/merge_requests/{os.environ['CI_MERGE_REQUEST_IID']}/notes"
+      h = {"PRIVATE-TOKEN": os.environ["GRAPH_BOT_TOKEN"], "Content-Type": "application/json"}
+      body = open("/tmp/impact.md").read()
+      notes = json.load(urllib.request.urlopen(urllib.request.Request(api + "?per_page=100", headers=h), timeout=20))
+      mine = next((n for n in notes if "<!-- graphify-impact -->" in (n.get("body") or "")), None)
+      req = urllib.request.Request(f"{api}/{mine['id']}" if mine else api, method="PUT" if mine else "POST", headers=h, data=json.dumps({"body": body}).encode())
+      urllib.request.urlopen(req, timeout=20)
+      print("impact comment", "updated" if mine else "posted")
+      PY
+  artifacts:
+    paths: [graphify-out/GRAPH_REPORT.md]
+    expire_in: 1 week
+
+graphify_publish:
+  extends: .graphify_base
+  resource_group: graphify-publish
+  rules:
+    - if: '$GRAPHIFY_DISABLED == "1" || $CI_PROJECT_PATH == "your-group/estate-graph" || $CI_PROJECT_PATH == "your-group/ci-templates"'
+      when: never
+    - if: '$CI_COMMIT_REF_NAME != $CI_DEFAULT_BRANCH'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      when: never
+    - if: '$CI_COMMIT_REF_NAME == $CI_DEFAULT_BRANCH'
+      changes: *graphify_code_changes
+  script:
+    - graphify update . >/dev/null
+    - git clone -q --depth 1 "http://oauth2:${DD_GITLAB_TOKEN}@gitlab.example.com/your-group/estate-graph.git" /tmp/eg
+    - python3 /tmp/export.py --repo "${CI_PROJECT_PATH}" --graph graphify-out/graph.json --report graphify-out/GRAPH_REPORT.md --vault /tmp/eg --commit "${CI_COMMIT_SHA}"
+    - |
+      cd /tmp/eg
+      git config user.name "Document Duck"; git config user.email "docs-bot@example.com"
+      git add -A
+      if git diff --cached --quiet; then echo "graph unchanged"; exit 0; fi
+      git commit -qm "graph: ${CI_PROJECT_PATH} @ ${CI_COMMIT_SHORT_SHA} [skip ci]"
+      # Many repos publish here; retry on a push race.
+      for i in 1 2 3 4 5; do
+        git pull -q --rebase origin main && git push -q origin HEAD:main && { echo "published"; exit 0; }
+        sleep $((5 + i * 3))
+      done
+      echo "could not publish after 5 tries"; exit 1

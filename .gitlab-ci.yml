@@ -1,0 +1,38 @@
+# Standardised your-org CI, run against this checkout's own templates so a change is tested by its MR:
+# AI documentation (multi-page MkDocs + Backstage catalog, self-merging), FF-only GitHub mirror,
+# code quality, the MR description check and title-driven releases.
+include:
+  # The root stubs, included the way the estate's repos include them (a project include whose file
+  # nests `include: local: gitlab/...`), at this pipeline's own commit: every pipeline here proves
+  # the consumer path still resolves.
+  - project: your-group/ci-templates
+    ref: $CI_COMMIT_SHA
+    file: [ai-docs.yml, mirror.yml, quality.yml]
+  - local: gitlab/mr-checks.yml
+  - local: gitlab/release.yml
+
+unit_tests:
+  stage: test
+  image: python:3.12-alpine
+  before_script:
+    - apk add --no-cache git >/dev/null
+  script:
+    - python3 -m unittest discover -s tests -v
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+# Use this checkout's scripts/release.py rather than fetching the default branch's copy.
+mr_description:
+  variables:
+    GIT_STRATEGY: fetch
+  before_script: []
+  script:
+    - python3 scripts/release.py check-pr
+
+release:
+  before_script:
+    - apk add --no-cache git >/dev/null
+    - git config --global --add safe.directory "$CI_PROJECT_DIR"
+  script:
+    - python3 scripts/release.py release

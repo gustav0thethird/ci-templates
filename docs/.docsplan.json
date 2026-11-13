@@ -1,0 +1,72 @@
+{
+  "pages": [
+    {
+      "path": "index.md",
+      "title": "Overview",
+      "globs": [
+        "README.md",
+        "mkdocs.yml"
+      ],
+      "summary": "An overview of the ci-templates project, detailing its purpose as reusable GitLab CI building blocks for your repositories, including AI documentation generation, GitHub mirroring, code graph generation, and quality scanning."
+    },
+    {
+      "path": "ai-docs.md",
+      "title": "AI Documentation Generation",
+      "globs": [
+        "ai-docs.yml",
+        "gen-docs.py"
+      ],
+      "summary": "Explains the process of generating documentation using an OpenAI-compatible model, including configuration, diff-aware regeneration, and operational details."
+    },
+    {
+      "path": "ci-pipeline.md",
+      "title": "CI/CD Pipeline Configuration",
+      "globs": [
+        ".gitlab-ci.yml",
+        "mirror.yml"
+      ],
+      "summary": "Details the CI/CD pipeline setup for generating AI documentation, mirroring to GitHub, and managing the overall workflow including job definitions and triggers."
+    },
+    {
+      "path": "catalog-info.md",
+      "title": "Catalog Information",
+      "globs": [
+        "catalog-info.yaml"
+      ],
+      "summary": "Describes the CI templates for generating documentation and how they integrate with Backstage TechDocs."
+    },
+    {
+      "path": "documentation-review.md",
+      "title": "Documentation Review Process",
+      "globs": [
+        "review-docs.py",
+        "quality.yml"
+      ],
+      "summary": "Outlines the process for reviewing generated documentation against the codebase, including quality checks, security scanning, and discrepancy detection."
+    },
+    {
+      "path": "merge-requests.md",
+      "title": "Merge Requests for Documentation",
+      "globs": [
+        "merge-docs-mr.py"
+      ],
+      "summary": "Details the process of opening merge requests for generated documentation and merging them into the default branch, including audit trail management."
+    },
+    {
+      "path": "site-configuration.md",
+      "title": "MkDocs Site Configuration",
+      "globs": [
+        "mkdocs.yml"
+      ],
+      "summary": "Explains the configuration and navigation structure for the MkDocs documentation project."
+    },
+    {
+      "path": "code-graph.md",
+      "title": "Code Graph Generation",
+      "globs": [
+        "graphify.yml"
+      ],
+      "summary": "Describes the jobs for generating and publishing code graphs, providing insights on code changes and their impact."
+    }
+  ]
+}

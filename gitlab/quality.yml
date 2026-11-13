@@ -1,0 +1,253 @@
+# Code quality and security for every repo. A repo opts in with:
+#
+#   include:
+#     - project: your-group/ci-templates
+#       file: gitlab/quality.yml   (quality.yml at the root still works)
+#
+# Jobs only run when the repo has the matching files (rules: exists), so one
+# include fits Python, Node/TypeScript, Helm/Kubernetes and shell repos alike.
+#
+#   secrets_gitleaks   committed secrets (whole tree)
+#   sast_semgrep       static analysis, Semgrep's default community rules
+#   vuln_trivy         dependency CVEs + IaC misconfig (Dockerfile, k8s, Helm)
+#   py_ruff            ruff lint + format check
+#   py_vulture         unused Python code (min confidence 80)
+#   py_audit           pip-audit on requirements*.txt / pyproject
+#   js_quality         eslint (if configured), knip (unused files/exports/deps),
+#                      dependency-cruiser (dependency graph + circular imports),
+#                      npm audit (prod deps, high+)
+#   sh_shellcheck      shell scripts
+#   docker_hadolint    Dockerfiles
+#   yaml_lint          yamllint (relaxed)
+#   k8s_kubeconform    rendered manifests under apps/ and deploy/ (schemas)
+#
+# Findings show in the MR's Code Quality widget (codequality reports) and as job
+# artifacts. REPORT-ONLY: every job is allow_failure until QUALITY_ENFORCE=1 is
+# set (as a project CI variable) - then secrets, high/critical CVEs and lint
+# errors fail the pipeline. Heavy scanners (semgrep, trivy) run on MRs and the
+# default branch only, one at a time, so the 2-job CI cap is not swamped.
+# Opt out of a job: set QUALITY_SKIP to a comma list of job names.
+
+.quality_base:
+  stage: test
+  interruptible: true
+  timeout: 15m
+  allow_failure: true
+  variables:
+    GIT_DEPTH: "50"
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+# Jobs run in two phases inside the `test` stage (which every repo has, custom `stages:` or not):
+# lint first, then the security scans once lint has finished. Later templates chain on after them
+# (ai-docs, graphify, then the mirror), so a pipeline runs in order instead of all at once. The
+# jobs stay allow_failure, so a red lint job orders the pipeline without blocking it.
+.quality_lint:
+  extends: .quality_base
+  needs: []
+
+.quality_security:
+  extends: .quality_base
+  needs:
+    - { job: py_ruff, optional: true }
+    - { job: py_vulture, optional: true }
+    - { job: js_quality, optional: true }
+    - { job: sh_shellcheck, optional: true }
+    - { job: docker_hadolint, optional: true }
+    - { job: yaml_lint, optional: true }
+
+# Lets a job turn its findings into a failure only when QUALITY_ENFORCE=1.
+.quality_enforce: &enforce |
+  case ",${QUALITY_SKIP:-}," in *",$CI_JOB_NAME,"*) echo "skipped via QUALITY_SKIP"; exit 0;; esac
+  enforce() { if [ "${QUALITY_ENFORCE:-0}" = "1" ]; then exit "$1"; else [ "$1" -ne 0 ] && echo "QUALITY: findings above (report-only; set QUALITY_ENFORCE=1 to fail)"; exit 0; fi; }
+
+secrets_gitleaks:
+  extends: .quality_security
+  image: { name: "zricethezav/gitleaks:v8.24.3", entrypoint: [""] }
+  script:
+    - *enforce
+    - rc=0; gitleaks dir . --redact --no-banner --report-format json --report-path gitleaks.json || rc=$?
+    - enforce $rc
+  artifacts: { when: always, paths: [gitleaks.json], expire_in: 30 days }
+
+sast_semgrep:
+  extends: .quality_security
+  image: semgrep/semgrep:1.119.0
+  resource_group: quality-heavy
+  script:
+    - *enforce
+    # Registry packs (p/default) need metrics on; use the OSS rules repo instead (no metrics sent).
+    - git clone -q --depth 1 https://github.com/semgrep/semgrep-rules /tmp/rules && rm -rf /tmp/rules/stats /tmp/rules/.github /tmp/rules/scripts
+    - 'ls /tmp/rules | head -40'
+    - 'cfg=""; for l in python javascript typescript generic dockerfile yaml bash; do if [ -d "/tmp/rules/$l" ]; then cfg="$cfg --config /tmp/rules/$l"; fi; done; echo "semgrep rule dirs:$cfg"'
+    - 'if [ -z "$cfg" ]; then echo "QUALITY: no semgrep rules found in /tmp/rules"; exit 0; fi'
+    - rc=0; semgrep scan $cfg --metrics off --error --jobs 2 --max-memory 2500 --timeout 20 --gitlab-sast --output semgrep-sast.json --exclude node_modules --exclude vendor --exclude "*.min.js" --exclude .next --exclude "*.test.*" 2>semgrep.log || rc=$?
+    - 'echo "semgrep exit code: $rc"; grep -iE "error|finding|rules|ran " semgrep.log | tail -20; [ -s semgrep-sast.json ] && python3 -c "import json;d=json.load(open(\"semgrep-sast.json\"));print(len(d.get(\"vulnerabilities\",[])),\"findings\")" || true'
+    - enforce $rc
+  artifacts: { when: always, paths: [semgrep-sast.json, semgrep.log], expire_in: 30 days }
+
+vuln_trivy:
+  extends: .quality_security
+  image: { name: "aquasec/trivy:0.62.1", entrypoint: [""] }
+  resource_group: quality-heavy
+  variables:
+    TRIVY_CACHE_DIR: .trivycache
+    TRIVY_NO_PROGRESS: "true"
+  cache: { key: trivy-db, paths: [.trivycache/] }
+  script:
+    - *enforce
+    - rc=0; trivy fs --scanners vuln,misconfig --severity HIGH,CRITICAL --ignore-unfixed --skip-dirs node_modules --format template --template "@/contrib/gitlab-codequality.tpl" --output trivy-codequality.json --exit-code 1 . || rc=$?
+    - trivy fs --scanners vuln,misconfig --severity HIGH,CRITICAL --ignore-unfixed --skip-dirs node_modules --format table . || true
+    - enforce $rc
+  artifacts:
+    when: always
+    paths: [trivy-codequality.json]
+    reports: { codequality: trivy-codequality.json }
+    expire_in: 30 days
+
+.py_rules: &py_rules
+  - if: $CI_PIPELINE_SOURCE == "merge_request_event" || $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    exists: ["**/*.py"]
+
+py_ruff:
+  extends: .quality_lint
+  image: python:3.12-slim
+  rules: *py_rules
+  script:
+    - *enforce
+    - pip install --quiet --disable-pip-version-check ruff==0.11.10
+    - rc=0; ruff check --output-format gitlab . > ruff-codequality.json || rc=$?
+    - ruff check --output-format concise . || true
+    - 'ruff format --check --diff . > ruff-format.diff || rc=1'
+    - enforce $rc
+  artifacts:
+    when: always
+    paths: [ruff-codequality.json, ruff-format.diff]
+    reports: { codequality: ruff-codequality.json }
+    expire_in: 30 days
+
+py_vulture:
+  extends: .quality_lint
+  image: python:3.12-slim
+  rules: *py_rules
+  script:
+    - *enforce
+    - pip install --quiet --disable-pip-version-check vulture==2.14
+    - rc=0; vulture . --min-confidence 80 --exclude "*/node_modules/*,*/.venv/*,*/venv/*,*/tests/*,*/test_*" || rc=$?
+    - enforce $rc
+
+py_audit:
+  extends: .quality_security
+  image: python:3.12-slim
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" || $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      exists: ["**/requirements*.txt", "**/pyproject.toml"]
+  script:
+    - *enforce
+    - pip install --quiet --disable-pip-version-check pip-audit==2.9.0
+    - rc=0; for f in $(find . -name "requirements*.txt" -not -path "*/node_modules/*"); do echo "== $f"; pip-audit -r "$f" --progress-spinner off || rc=1; done
+    - enforce $rc
+
+js_quality:
+  extends: .quality_lint
+  image: node:20-alpine
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" || $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      exists: ["**/package.json"]
+  variables:
+    npm_config_cache: "$CI_PROJECT_DIR/.npm"
+  cache: { key: quality-npm, paths: [.npm/] }
+  script:
+    - *enforce
+    - apk add --no-cache git graphviz >/dev/null 2>&1 || true
+    # The tools get their own TypeScript: a repo's own (older/newer) TS breaks knip.
+    - mkdir -p /tmp/qt && (cd /tmp/qt && npm init -y >/dev/null && npm install --no-audit --no-fund --silent knip@5.50.5 dependency-cruiser@16.10.2 typescript@5.8.3 >/dev/null)
+    - rc=0
+    - |
+      for pj in $(find . -name package.json -not -path "*/node_modules/*" -maxdepth 3); do
+        d=$(dirname "$pj"); echo "===== $d"
+        ( cd "$d"
+          [ -f package-lock.json ] && npm ci --ignore-scripts --no-audit --no-fund >/dev/null 2>&1 || npm install --ignore-scripts --no-audit --no-fund >/dev/null 2>&1
+          if ls .eslintrc* eslint.config.* >/dev/null 2>&1 || grep -q '"eslintConfig"' package.json; then echo "--- eslint"; npx --yes eslint . --max-warnings=0 || echo ESLINT_FAIL > /tmp/fail; fi
+          echo "--- knip (unused files, exports, dependencies)"; node /tmp/qt/node_modules/knip/bin/knip.js --no-progress || echo KNIP_FAIL > /tmp/fail
+          echo "--- dependency-cruiser (circular imports, orphans)"; src=$( [ -d src ] && echo src || echo . ); tsc=$( [ -f tsconfig.json ] && echo "--ts-config tsconfig.json" )
+          DC="node /tmp/qt/node_modules/dependency-cruiser/bin/dependency-cruise.mjs --no-config $tsc --do-not-follow node_modules --exclude ^(node_modules|\.next|dist|\.test-build)"
+          $DC --validate --output-type err "$src" || echo DEPCRUISE_FAIL > /tmp/fail
+          $DC --output-type dot "$src" > "$CI_PROJECT_DIR/depgraph-$(echo "$d" | tr '/.' '__').dot" 2>/dev/null || true
+          echo "--- npm audit (prod, high+)"; npm audit --omit=dev --audit-level=high || echo AUDIT_FAIL > /tmp/fail )
+      done
+    - |
+      for f in depgraph-*.dot; do [ -s "$f" ] && command -v dot >/dev/null && dot -Tsvg "$f" -o "${f%.dot}.svg" || true; done
+    - '[ -f /tmp/fail ] && rc=1'
+    - enforce $rc
+  artifacts: { when: always, paths: ["depgraph-*.dot", "depgraph-*.svg"], expire_in: 30 days }
+
+sh_shellcheck:
+  extends: .quality_lint
+  image: koalaman/shellcheck-alpine:v0.10.0
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" || $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      exists: ["**/*.sh"]
+  script:
+    - *enforce
+    - rc=0; find . -name "*.sh" -not -path "*/node_modules/*" -print0 | xargs -0 -r shellcheck -S warning || rc=$?
+    - enforce $rc
+
+docker_hadolint:
+  extends: .quality_lint
+  image: hadolint/hadolint:v2.12.0-alpine
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" || $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      exists: ["**/Dockerfile", "**/Dockerfile.*"]
+  script:
+    - *enforce
+    - rc=0; find . \( -name Dockerfile -o -name "Dockerfile.*" \) -not -path "*/node_modules/*" -print0 | xargs -0 -r hadolint --failure-threshold error -f gitlab_codeclimate > hadolint-codequality.json || rc=$?
+    - find . \( -name Dockerfile -o -name "Dockerfile.*" \) -not -path "*/node_modules/*" -print0 | xargs -0 -r hadolint || true
+    - enforce $rc
+  artifacts:
+    when: always
+    paths: [hadolint-codequality.json]
+    reports: { codequality: hadolint-codequality.json }
+    expire_in: 30 days
+
+yaml_lint:
+  extends: .quality_lint
+  image: python:3.12-slim
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" || $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      exists: ["**/*.yaml", "**/*.yml"]
+  script:
+    - *enforce
+    - pip install --quiet --disable-pip-version-check yamllint==1.37.1
+    - |
+      cat > /tmp/yamllint.yml <<'Y'
+      extends: relaxed
+      ignore: |
+        node_modules/
+        **/templates/**
+        vendor/
+      rules:
+        line-length: disable
+        truthy: disable
+        document-start: disable
+        indentation: { spaces: consistent, indent-sequences: whatever }
+      Y
+    - rc=0; yamllint -c /tmp/yamllint.yml -f parsable . || rc=$?
+    - enforce $rc
+
+k8s_kubeconform:
+  extends: .quality_security
+  image: { name: "ghcr.io/yannh/kubeconform:v0.7.0-alpine", entrypoint: [""] }
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" || $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      exists: ["apps/**/*.yaml", "deploy/**/*.yaml"]
+  script:
+    - *enforce
+    - |
+      files=$(find apps deploy -name "*.yaml" -not -path "*/templates/*" -not -name "kustomization.yaml" -not -name "values*.yaml" -not -name "Chart.yaml" 2>/dev/null)
+      rc=0; [ -n "$files" ] && kubeconform -summary -strict=false -ignore-missing-schemas \
+        -schema-location default \
+        -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+        $files || rc=$?
+    - enforce $rc

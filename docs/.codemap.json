@@ -1,0 +1,50 @@
+{
+  ".gitlab-ci.yml": {
+    "sha": "a40e37e20408",
+    "summary": "The top-level CI pipeline entry point that includes reusable templates from your-group/ci-templates for AI documentation generation and GitHub mirroring."
+  },
+  "ai-docs.yml": {
+    "sha": "0fa9ee8586e9",
+    "summary": "A reusable CI template that generates multi-page MkDocs documentation from repository code using an OpenAI-compatible endpoint, with diff-aware regeneration and self-merging."
+  },
+  "catalog-info.yaml": {
+    "sha": "612ad43e19fb",
+    "summary": "Defines the ci-templates component and its API for generating AI-driven documentation from code repositories."
+  },
+  "deploy-bump.py": {
+    "sha": "dc346b3b5712",
+    "summary": "A Python script that deploys an image tag through GitOps by opening or updating a merge request on the GitOps repo to set a kustomize image tag."
+  },
+  "deploy-bump.yml": {
+    "sha": "830e93b800bf",
+    "summary": "A reusable CI template that triggers the deploy-bump.py script to update image tags in the GitOps repo after image builds."
+  },
+  "gen-docs.py": {
+    "sha": "4e15b0ad101e",
+    "summary": "A two-pass, diff-aware MkDocs documentation generator that uses an OpenAI-compatible endpoint to create documentation from repository code."
+  },
+  "graphify.yml": {
+    "sha": "25ce30a4f4fa",
+    "summary": "Contains jobs for generating and publishing code graphs for repositories, providing insights on code changes and their impact."
+  },
+  "merge-docs-mr.py": {
+    "sha": "34f83ea906f2",
+    "summary": "Manages the creation and merging of documentation merge requests in GitLab, ensuring an audit trail and preventing conflicts from overlapping runs."
+  },
+  "mirror.yml": {
+    "sha": "2be10be8cfb8",
+    "summary": "A reusable CI template that fast-forwards-only mirrors GitLab repositories to GitHub, keeping GitHub as the source of truth."
+  },
+  "mkdocs.yml": {
+    "sha": "7676946d672c",
+    "summary": "This MkDocs configuration file defines the site structure, navigation, and content organization for the ci-templates documentation site, covering topics such as AI documentation generation, CI/CD pipeline configuration, catalog information, documentation review, merge requests, site configuration, a"
+  },
+  "quality.yml": {
+    "sha": "5daa28e48df6",
+    "summary": "This GitLab CI/CD pipeline configuration file defines a comprehensive code quality and security scanning framework that includes jobs for secret detection (gitleaks), static analysis (semgrep), vulnerability scanning (trivy), Python linting and unused code detection, JavaScript quality checks, shell"
+  },
+  "review-docs.py": {
+    "sha": "54027fce38eb",
+    "summary": "Compares committed documentation against the code to identify discrepancies and generates a review report."
+  }
+}

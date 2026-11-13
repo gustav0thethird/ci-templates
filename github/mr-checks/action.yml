@@ -1,0 +1,35 @@
+# Pull-request description check, the GitHub twin of gitlab/mr-checks.yml. In a workflow that runs
+# on pull_request:
+#
+#   - uses: gustav0thethird/ci-templates/github/mr-checks@v1.0.0
+#
+# and copy github/templates/Default.md to .github/pull_request_template.md (GitHub's default
+# template name), which GitHub then pre-fills into every new PR.
+name: mr-checks
+description: Fail unless the PR description fills in every section of the template and any [release:...] token is well formed.
+inputs:
+  sections:
+    description: required headings, comma-separated (default in scripts/release.py)
+    default: ""
+  one-of:
+    description: checkbox sections needing at least one tick (default "Change type")
+    default: ""
+  all-of:
+    description: checkbox sections needing every tick (default "Checklist")
+    default: ""
+  skip-branches:
+    description: regex of head branches not checked (bots)
+    default: "^(renovate|dependabot|document-duck)/"
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: python3 "$GITHUB_ACTION_PATH/../../scripts/release.py" check-pr
+      env:
+        PR_TITLE: ${{ github.event.pull_request.title }}
+        PR_BODY: ${{ github.event.pull_request.body }}
+        GITHUB_HEAD_REF: ${{ github.head_ref }}
+        PR_SECTIONS: ${{ inputs.sections }}
+        PR_ONE_OF: ${{ inputs.one-of }}
+        PR_ALL_OF: ${{ inputs.all-of }}
+        MR_CHECK_SKIP_BRANCHES: ${{ inputs.skip-branches }}

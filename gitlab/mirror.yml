@@ -1,0 +1,88 @@
+# Reusable GitHub mirror job. Opt in with:
+#
+#   include:
+#     - project: your-group/ci-templates
+#       file: gitlab/mirror.yml   (mirror.yml at the root still works)
+#
+# FAST-FORWARD ONLY. It never uses `git push --mirror` or `--force`, so it can
+# never overwrite or destroy the GitHub side's history - which keeps GitHub as
+# the source of truth per the estate ADR. A branch that has genuinely diverged
+# is left for repo-sync to reconcile and simply reports here (allow_failure).
+#
+# It auto-creates the destination repo as PRIVATE if it does not exist yet.
+#
+# Group CI variables:
+#   DESTINATION_TOKEN (masked) - a GitHub PAT with repo scope
+# Optional: GITHUB_USER (defaults to gustav0thethird).
+
+mirror_to_github:
+  # Regular stage (not .post): a pipeline of only .pre/.post jobs is dropped as
+  # empty, and this is often the sole CI. `test` is a default stage.
+  stage: test
+  # Pinned (latest resolved to 3.24 on 2026-10-30, so the layers are already cached).
+  image: alpine:3.24
+  # The Alpine CDN once hung this job for 17 minutes (TLS error) and every
+  # pipeline waited on it: cap the job, and the package install below.
+  timeout: 10 minutes
+  variables:
+    GIT_STRATEGY: clone
+    GITHUB_USER: gustav0thethird
+  # A non-fast-forward push (divergence) reports but never blocks the pipeline.
+  allow_failure: true
+  # Mirror LAST - only after Document Duck's doc jobs have finished all their
+  # steps (generate + self-merge, then review), so GitHub receives the completed
+  # post-docs state and never races the doc self-merge. `optional` so a repo that
+  # includes only mirror.yml (no ai-docs) still runs the mirror normally.
+  # Also after the quality and graphify jobs, so the mirror is the last job in `test`.
+  needs:
+    - job: ai_docs
+      optional: true
+    - job: ai_docs_review
+      optional: true
+    - job: graphify_publish
+      optional: true
+    - { job: secrets_gitleaks, optional: true }
+    - { job: sast_semgrep, optional: true }
+    - { job: vuln_trivy, optional: true }
+    - { job: py_audit, optional: true }
+    - { job: k8s_kubeconform, optional: true }
+  before_script:
+    # Two minutes on the default mirror, then one retry on a second mirror.
+    - timeout 120 apk add --no-cache git curl >/dev/null || timeout 120 apk add --no-cache -X "https://dl-2.alpinelinux.org/alpine/v$(cut -d. -f1,2 /etc/alpine-release)/main" git curl >/dev/null
+  # Mirror on any real pipeline except merge_request events (which would double
+  # up with the branch push). CI_COMMIT_REF_NAME (used below) is always set.
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: never
+    - when: on_success
+  script:
+    - |
+      set -e
+      REPO="$CI_PROJECT_NAME"
+      API="https://api.github.com/repos/${GITHUB_USER}/${REPO}"
+      # Create the mirror repo PRIVATE if missing.
+      code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: token ${DESTINATION_TOKEN}" "$API")
+      if [ "$code" = "404" ]; then
+        curl -sf -X POST -H "Authorization: token ${DESTINATION_TOKEN}" \
+          https://api.github.com/user/repos -d "{\"name\":\"${REPO}\",\"private\":true}" >/dev/null
+        echo "created private GitHub repo ${GITHUB_USER}/${REPO}"
+      fi
+      git remote add gh "https://${GITHUB_USER}:${DESTINATION_TOKEN}@github.com/${GITHUB_USER}/${REPO}.git" 2>/dev/null \
+        || git remote set-url gh "https://${GITHUB_USER}:${DESTINATION_TOKEN}@github.com/${GITHUB_USER}/${REPO}.git"
+      # On the default branch, pick up the docs Document Duck just self-merged
+      # (the pipeline checked out the pre-docs SHA) so GitHub gets them too.
+      if [ "$CI_COMMIT_REF_NAME" = "$CI_DEFAULT_BRANCH" ]; then
+        git pull --ff-only origin "$CI_DEFAULT_BRANCH" 2>/dev/null || true
+      fi
+      # Fast-forward push of the branch that was pushed - never --force, never --mirror.
+      # In a tag pipeline CI_COMMIT_REF_NAME is the tag name, and pushing HEAD to
+      # refs/heads/<tag> would create a stray branch named after the tag on GitHub
+      # (seen on Aegis v0.2.0). Tags are pushed as tags below.
+      if [ -n "$CI_COMMIT_TAG" ]; then
+        echo "tag pipeline (${CI_COMMIT_TAG}) - skipping branch push"
+      else
+        echo "FF-pushing ${CI_COMMIT_REF_NAME} -> ${GITHUB_USER}/${REPO}"
+        git push gh "HEAD:refs/heads/${CI_COMMIT_REF_NAME}"
+      fi
+      # Tags too (still non-force).
+      git push gh --tags || echo "tag push skipped (non-fast-forward or none)"

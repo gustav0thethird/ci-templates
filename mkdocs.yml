@@ -1,0 +1,10 @@
+site_name: ci-templates
+nav:
+- Overview: index.md
+- AI Documentation Generation: ai-docs.md
+- CI/CD Pipeline Configuration: ci-pipeline.md
+- Catalog Information: catalog-info.md
+- Documentation Review Process: documentation-review.md
+- Merge Requests for Documentation: merge-requests.md
+- MkDocs Site Configuration: site-configuration.md
+- Code Graph Generation: code-graph.md

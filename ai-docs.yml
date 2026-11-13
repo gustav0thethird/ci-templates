@@ -1,0 +1,4 @@
+# Moved to gitlab/ai-docs.yml. Kept here so existing `include: { project: your-group/ci-templates, file: ai-docs.yml }`
+# lines keep working; new repos should include gitlab/ai-docs.yml.
+include:
+  - local: gitlab/ai-docs.yml

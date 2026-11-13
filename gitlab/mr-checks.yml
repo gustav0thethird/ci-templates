@@ -1,0 +1,44 @@
+# Merge-request description check. A repo opts in with:
+#
+#   include:
+#     - project: your-group/ci-templates
+#       file: gitlab/mr-checks.yml
+#   # anywhere else, by URL (pin a tag):
+#     - remote: https://raw.githubusercontent.com/gustav0thethird/ci-templates/v1.0.0/gitlab/mr-checks.yml
+#
+# and copies gitlab/templates/Default.md to .gitlab/merge_request_templates/Default.md, which GitLab
+# then pre-fills into every new MR. The GitHub twin is github/mr-checks.
+#
+#   mr_description  (MR pipelines, stage .pre) fails unless every section of Default.md is filled in
+#                   (write "None" where that is the answer), at least one "Change type" box is
+#                   ticked, every "Checklist" box is ticked, and any [release:...] token in the
+#                   title is one of patch, minor, major. Bot branches are skipped.
+#
+# Optional CI variables: PR_SECTIONS (required headings), PR_ONE_OF, PR_ALL_OF (checkbox sections),
+#   all comma-separated; MR_CHECK_SKIP_BRANCHES (regex, default ^(renovate|dependabot|document-duck)/);
+#   RELEASE_TOKEN (scope read_api is enough here) to re-read the description live, so editing it
+#   and re-running the job is enough; without it the predefined CI_MERGE_REQUEST_* variables are used.
+# Where scripts/release.py comes from: CI_TEMPLATES_RAW_URL if set (no auth), e.g.
+#   https://raw.githubusercontent.com/gustav0thethird/ci-templates/v1.0.0
+# otherwise this GitLab's CI_TEMPLATES_PROJECT_ID (URL-encoded path or numeric id, default
+# your-group%2Fci-templates) at CI_TEMPLATES_REF (default main), read with the job token, so that
+# project's job-token allowlist must include yours.
+
+.fetch_release_py: &fetch_release_py
+  - >-
+    python3 -c "import urllib.request as u,os;e=os.environ;b=e.get('CI_TEMPLATES_RAW_URL','').rstrip('/');
+    r=u.Request(b+'/scripts/release.py') if b else u.Request(e['CI_API_V4_URL']+'/projects/'+e['CI_TEMPLATES_PROJECT_ID']+'/repository/files/scripts%2Frelease.py/raw?ref='+e['CI_TEMPLATES_REF'],headers={'JOB-TOKEN':e['CI_JOB_TOKEN']});
+    open('/tmp/release.py','wb').write(u.urlopen(r,timeout=60).read())"
+
+mr_description:
+  stage: .pre
+  image: python:3.12-alpine
+  variables:
+    GIT_STRATEGY: none
+    CI_TEMPLATES_PROJECT_ID: your-group%2Fci-templates
+    CI_TEMPLATES_REF: main
+  before_script: *fetch_release_py
+  script:
+    - python3 /tmp/release.py check-pr
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"

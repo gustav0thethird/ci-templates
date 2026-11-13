@@ -1,0 +1,150 @@
+# Reusable AI documentation jobs. A repo opts in with:
+#
+#   include:
+#     - project: your-group/ci-templates
+#       file: gitlab/ai-docs.yml   (ai-docs.yml at the root still works)
+#
+#   ai_docs         Regenerates a MULTI-PAGE MkDocs site (docs/*.md + the nav in
+#                   mkdocs.yml) from the repo's own code. Diff-aware: it plans the
+#                   page set for the repo, then rebuilds ONLY the pages whose
+#                   source globs changed in the push, and commits the result.
+#   ai_docs_review  Advisory. Reviews the committed docs against the code and
+#                   publishes docs-review.md as an artifact. Never blocks, never
+#                   edits docs.
+#
+# Both call an OpenAI-compatible endpoint (OpenWebUI is the gateway in this
+# estate) using group CI variables already set on the your group:
+#   OPENAI_API_KEY   (masked)   - the model token (an OpenWebUI service API key)
+#   OPENAI_BASE_URL              - e.g. http://openwebui.openwebui.svc/api
+#   OPENAI_MODEL                 - a model id the router exposes (mini/nano tier)
+#   DD_GITLAB_TOKEN  (masked)    - Document Duck's PAT (api + write_repository),
+#                                  used to push the docs branch and merge the MR
+# Optional: DOCS_REPLAN=1 (rebuild the page structure), DOCS_MAX_PAGES (default 8).
+#
+# Loop-safe and cost-aware by design:
+#   - runs ONLY on the default branch
+#   - skips when no source files changed (docs-only / metadata pushes)
+#   - our own commits carry [skip ci], and gitlab does not pipeline those anyway
+
+# Code graphs ride along with the standard CI (see graphify.yml).
+include:
+  - local: gitlab/graphify.yml
+
+.ai_docs_rules: &ai_docs_rules
+  rules:
+    # This is often the ONLY CI in a repo, so the pipeline must never be empty
+    # (GitLab rejects a zero-job pipeline). Run on the DEFAULT BRANCH for any
+    # trigger - push, api, web, schedule, or a branch merge. The diff-aware
+    # generator decides what to regenerate and exits cleanly ("no doc changes")
+    # when nothing changed, so an unconditional run is cheap. The self-merge
+    # commit carries [skip ci], so regeneration can't loop.
+    - if: '$CI_COMMIT_REF_NAME != $CI_DEFAULT_BRANCH'
+      when: never
+    # A scheduled pipeline is somebody else's schedule (the nightly GitHub
+    # mirror, repo-sync) unless it asks for docs explicitly. Regenerating on
+    # every one of them is what turned the estate into a daily churn machine.
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $DOCS_REPLAN != "1"'
+      when: never
+    - when: on_success
+
+.ai_docs_base: &ai_docs_base
+  # A regular stage, not .post: a pipeline made up ONLY of .pre/.post jobs is
+  # dropped by GitLab as empty, and for most repos this is the only CI. `test`
+  # is a default stage (present whenever the repo declares no custom `stages:`).
+  stage: test
+  image: python:3.12-slim
+  # After the quality jobs (lint, then security) when the repo includes quality.yml.
+  needs:
+    - { job: secrets_gitleaks, optional: true }
+    - { job: sast_semgrep, optional: true }
+    - { job: vuln_trivy, optional: true }
+    - { job: py_audit, optional: true }
+    - { job: k8s_kubeconform, optional: true }
+  variables:
+    GIT_STRATEGY: clone
+    GIT_DEPTH: "20"
+    # Where the scripts are read from and where the docs branch is pushed. Defaults are the
+    # your estate; override them as CI variables elsewhere.
+    CI_TEMPLATES_PROJECT_ID: your-group%2Fci-templates   # URL-encoded path, or the numeric id
+    CI_TEMPLATES_REF: main
+    DOCS_GIT_SCHEME: http
+    DOCS_GIT_HOST: gitlab.example.com
+  before_script:
+    - apt-get update >/dev/null && apt-get install -y --no-install-recommends git curl >/dev/null
+    - pip install --quiet pyyaml
+    - export REPO_NAME="$CI_PROJECT_NAME"
+
+ai_docs:
+  <<: [*ai_docs_base, *ai_docs_rules]
+  # gen-docs.py exits 3 when the docs model refuses: amber warning, not a red pipeline.
+  allow_failure:
+    exit_codes: [3]
+  script:
+    # ci-templates is private, so fetch the scripts through the API with a token
+    # (the plain -/raw/ URL redirects to the login page for unauthenticated reqs).
+    # CI_JOB_TOKEN reads the private ci-templates repo (the your group is on its
+    # inbound job-token allowlist). Single-quoted because the "JOB-TOKEN: ..."
+    # colon-space would otherwise make YAML read this item as a mapping.
+    - 'curl -sSf --header "JOB-TOKEN: ${CI_JOB_TOKEN}" "${CI_API_V4_URL}/projects/${CI_TEMPLATES_PROJECT_ID}/repository/files/scripts%2Fgen-docs.py/raw?ref=${CI_TEMPLATES_REF}" -o /tmp/gen-docs.py'
+    - python3 /tmp/gen-docs.py
+    - |
+      if [ -z "$(git status --porcelain docs mkdocs.yml catalog-info.yaml)" ]; then
+        echo "no doc changes"; exit 0
+      fi
+      # Never push straight to protected default: the bot commits to a branch and
+      # self-merges via an MR (audit trail). $CI_DEFAULT_BRANCH is left untouched
+      # until the merge. The docs-only merge does not match the source-change
+      # rules above, so it cannot retrigger this job.
+      #
+      # ONE stable branch, force-pushed, rebuilt on top of the CURRENT default
+      # branch tip. The previous version used document-duck/docs-$SHORT_SHA - a
+      # new branch and a new MR every run, based on the pipeline's own commit.
+      # When two runs overlapped, the first merged and the second conflicted, and
+      # nothing ever retried or closed it. That left 11 dead docs MRs across the
+      # estate, the oldest three weeks old. Basing on origin/$CI_DEFAULT_BRANCH
+      # makes the conflict structurally impossible: the branch differs from the
+      # target only in generated files, which are always taken whole.
+      export DOC_BRANCH="document-duck/docs"
+      git config user.name "Document Duck"
+      git config user.email "docs-bot@example.com"
+
+      # Keep the freshly generated output, then move onto the default branch tip
+      # and put it back. A checkout cannot carry these across when the target has
+      # different content in the same paths, so they travel in a tar.
+      tar -cf /tmp/generated-docs.tar docs mkdocs.yml catalog-info.yaml
+      git fetch -q origin "$CI_DEFAULT_BRANCH"
+      git checkout -q -B "$DOC_BRANCH"
+      git reset -q --hard "origin/$CI_DEFAULT_BRANCH"
+      tar -xf /tmp/generated-docs.tar
+
+      # The generated pages may already match the default branch - e.g. the docs
+      # commit from a previous run landed while this one was still working.
+      if [ -z "$(git status --porcelain docs mkdocs.yml catalog-info.yaml)" ]; then
+        echo "generated docs already match $CI_DEFAULT_BRANCH - nothing to open"
+        exit 0
+      fi
+
+      git add docs mkdocs.yml catalog-info.yaml
+      git commit -q -m "docs: regenerate MkDocs + catalog [skip ci]"
+      # The merge script refuses to act on a merge status GitLab computed for an
+      # older head, which is what a force-push leaves behind for a moment.
+      export DOC_SHA="$(git rev-parse HEAD)"
+      # --force: this branch is a rolling pointer, never a history to preserve.
+      git push -o ci.skip --force "${DOCS_GIT_SCHEME}://oauth2:${DD_GITLAB_TOKEN}@${DOCS_GIT_HOST}/${CI_PROJECT_PATH}.git" "$DOC_BRANCH"
+      curl -sSf --header "JOB-TOKEN: ${CI_JOB_TOKEN}" "${CI_API_V4_URL}/projects/${CI_TEMPLATES_PROJECT_ID}/repository/files/scripts%2Fmerge-docs-mr.py/raw?ref=${CI_TEMPLATES_REF}" -o /tmp/merge-docs-mr.py
+      python3 /tmp/merge-docs-mr.py
+
+ai_docs_review:
+  <<: [*ai_docs_base, *ai_docs_rules]
+  needs: ["ai_docs"]
+  allow_failure: true
+  script:
+    # Pick up the pages ai_docs just generated/pushed, then review them.
+    - git pull --ff-only origin "$CI_DEFAULT_BRANCH" 2>/dev/null || true
+    - 'curl -sSf --header "JOB-TOKEN: ${CI_JOB_TOKEN}" "${CI_API_V4_URL}/projects/${CI_TEMPLATES_PROJECT_ID}/repository/files/scripts%2Freview-docs.py/raw?ref=${CI_TEMPLATES_REF}" -o /tmp/review-docs.py'
+    - python3 /tmp/review-docs.py
+  artifacts:
+    when: always
+    paths:
+      - docs-review.md
+    expire_in: 30 days

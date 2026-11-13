@@ -1,0 +1,40 @@
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: ci-templates
+  annotations:
+    backstage.io/techdocs-ref: dir:.
+    example.com/capabilities: Regenerates documentation from a repo's code using an
+      OpenAI-compatible model.; Summarizes code and configuration files for documentation
+      purposes.; Creates a structured documentation plan based on the README and code
+      map.; Writes documentation pages based on the generated plan and source files.
+  description: Reusable GitLab CI templates that generate AI-driven Backstage TechDocs
+    documentation from repository code.
+  tags:
+  - ci-templates
+  - ai-docs
+  - backstage
+  - docs-generation
+  - gitlab
+  - openai
+spec:
+  type: service
+  lifecycle: production
+  owner: your-org
+  providesApis:
+  - ci-templates-api
+
+---
+apiVersion: backstage.io/v1alpha1
+kind: API
+metadata:
+  name: ci-templates-api
+  description: HTTP API exposed by ci-templates
+spec:
+  type: openapi
+  lifecycle: production
+  owner: your-org
+  definition: "openapi: 3.0.0\ninfo:\n  title: ci-templates API\n  version: 1.0.0\n\
+    paths:\n  /v1/chat/completions:\n    post:\n      summary: Generates chat completions\
+    \ using an OpenAI-compatible model.\n      responses:\n        '200':\n      \
+    \    description: OK\n"

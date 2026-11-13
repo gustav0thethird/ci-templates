@@ -1,0 +1,31 @@
+# Code quality and security, the GitHub twin of gitlab/quality.yml: secrets (gitleaks), SAST
+# (semgrep), dependency and IaC CVEs (trivy), ruff + vulture (unused code) + pip-audit, eslint +
+# knip (unused files/exports/deps) + dependency-cruiser + npm audit, shellcheck, hadolint, yamllint,
+# kubeconform. Each check runs only when the repo has matching files. Needs Docker (GitHub-hosted
+# Ubuntu runners have it):
+#
+#   - uses: actions/checkout@v4
+#   - uses: gustav0thethird/ci-templates/github/quality@v1.0.0
+#     with: { skip: "sast_semgrep", vulture-min-confidence: "60" }
+#
+# Unlike the GitLab template this enforces by default; set enforce: "0" to report only.
+name: quality
+description: Lint, unused-code, secret, SAST and vulnerability checks for whatever the repo contains.
+inputs:
+  enforce:
+    description: '"1" fails the step on findings, "0" reports only'
+    default: "1"
+  skip:
+    description: comma list of checks to skip (names as in gitlab/quality.yml, e.g. sast_semgrep,js_quality)
+    default: ""
+  vulture-min-confidence:
+    default: "80"
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: '"$GITHUB_ACTION_PATH/quality.sh"'
+      env:
+        QUALITY_ENFORCE: ${{ inputs.enforce }}
+        QUALITY_SKIP: ${{ inputs.skip }}
+        VULTURE_MIN_CONFIDENCE: ${{ inputs.vulture-min-confidence }}

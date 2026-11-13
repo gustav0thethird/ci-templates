@@ -1,0 +1,37 @@
+# GitOps deploy of a freshly built image: after the image job pushes
+# <image>:<short sha>, open (or update) an MR on the GitOps repo that sets the
+# kustomize newTag to that sha, and merge it with [skip ci] (a project bot's
+# pipeline cannot read these includes, so none is run for a tag bump). Argo CD then rolls the new tag out - no `latest`, no manual restarts.
+#
+#   include:
+#     - project: your-group/ci-templates
+#       file: gitlab/deploy-bump.yml   (deploy-bump.yml at the root still works)
+#   deploy:
+#     extends: .deploy_bump
+#     needs: [build-image]
+#     variables:
+#       DEPLOY_FILE: apps/command-deck/kustomization.yaml
+#       DEPLOY_IMAGE_NAME: command-deck      # kustomize images[].name
+#       DEPLOY_APP: command-deck             # branch deploy/<app>, MR title
+#
+# Optional: DEPLOY_PROJECT (default your-group/deploy-repo), DEPLOY_TAG (default
+# $CI_COMMIT_SHORT_SHA, which the image job must have pushed). DEPLOY_FORCE=1
+# skips the superseded check, for deliberately re-running an old pipeline as a
+# rollback.
+#
+# Needs DEPLOY_BOT_TOKEN: a protected, masked CI variable holding the
+# deploy-repo project access token "deploy-bot" (Maintainer, api). Protected,
+# so only default-branch pipelines can read it.
+
+.deploy_bump:
+  stage: deploy
+  image: python:3.12-slim
+  variables:
+    GIT_STRATEGY: none
+    CI_TEMPLATES_PROJECT_ID: your-group%2Fci-templates   # URL-encoded path, or the numeric id
+    CI_TEMPLATES_REF: main
+  script:
+    - python3 -c "import urllib.request,os;r=urllib.request.Request(os.environ['CI_API_V4_URL']+'/projects/'+os.environ['CI_TEMPLATES_PROJECT_ID']+'/repository/files/scripts%2Fdeploy-bump.py/raw?ref='+os.environ['CI_TEMPLATES_REF'],headers={'JOB-TOKEN':os.environ['CI_JOB_TOKEN']});open('/tmp/deploy-bump.py','wb').write(urllib.request.urlopen(r,timeout=60).read())"
+    - python3 /tmp/deploy-bump.py
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH

@@ -1,0 +1,56 @@
+# Title-driven releases, the GitHub twin of gitlab/release.yml. If the PR merged as `sha` has
+# [release:patch], [release:minor] or [release:major] in its title, tag the next vX.Y.Z and create a
+# GitHub release listing every PR merged since the previous one. Run it once CI has passed on the
+# default branch, in a job with `permissions: { contents: write, pull-requests: read }`:
+#
+#   on:
+#     workflow_run: { workflows: [ci], types: [completed], branches: [main] }
+#   jobs:
+#     release:
+#       if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+#       runs-on: ubuntu-24.04
+#       permissions: { contents: write, pull-requests: read }
+#       outputs: { released: "${{ steps.cut.outputs.released }}", version: "${{ steps.cut.outputs.version }}" }
+#       steps:
+#         - id: cut
+#           uses: gustav0thethird/ci-templates/github/release@v1.0.0
+#           with: { sha: "${{ github.event.workflow_run.head_sha }}" }
+#
+# A tag created with GITHUB_TOKEN does not start other workflows: publish from these outputs.
+name: release
+description: Tag and release when the merged PR's title carries a [release:patch|minor|major] token.
+inputs:
+  sha:
+    description: the default-branch commit to release
+    default: ${{ github.sha }}
+  token:
+    description: token with contents write and pull-requests read
+    default: ${{ github.token }}
+  tag-prefix:
+    default: v
+outputs:
+  released:
+    description: '"true" if a release was created'
+    value: ${{ steps.cut.outputs.RELEASED }}
+  version:
+    description: X.Y.Z
+    value: ${{ steps.cut.outputs.RELEASE_VERSION }}
+  tag:
+    description: vX.Y.Z
+    value: ${{ steps.cut.outputs.RELEASE_TAG }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ inputs.sha }}
+        fetch-depth: 0
+        token: ${{ inputs.token }}
+    - id: cut
+      shell: bash
+      run: python3 "$GITHUB_ACTION_PATH/../../scripts/release.py" release
+      env:
+        GITHUB_TOKEN: ${{ inputs.token }}
+        RELEASE_SHA: ${{ inputs.sha }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        TAG_PREFIX: ${{ inputs.tag-prefix }}

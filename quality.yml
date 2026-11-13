@@ -1,0 +1,4 @@
+# Moved to gitlab/quality.yml. Kept here so existing `include: { project: your-group/ci-templates, file: quality.yml }`
+# lines keep working; new repos should include gitlab/quality.yml.
+include:
+  - local: gitlab/quality.yml

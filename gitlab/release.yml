@@ -1,0 +1,53 @@
+# Title-driven releases. A repo opts in with:
+#
+#   include:
+#     - project: your-group/ci-templates
+#       file: gitlab/release.yml
+#   # anywhere else, by URL (pin a tag):
+#     - remote: https://raw.githubusercontent.com/gustav0thethird/ci-templates/v1.0.0/gitlab/release.yml
+#
+# The GitHub twin is github/release.
+#
+#   release  (default branch, stage .post, so only after everything else passed) when the merged
+#            MR's title has [release:patch], [release:minor] or [release:major]: tags the next
+#            vX.Y.Z and creates a GitLab release listing every MR merged since the previous
+#            release, grouped by kind, with their operational impact. MRs without a token are
+#            collected into the next release. release.env (dotenv) gives later jobs RELEASED,
+#            RELEASE_VERSION and RELEASE_TAG; the new tag starts its own pipeline, so build release
+#            artifacts on `if: $CI_COMMIT_TAG`.
+#
+# CI variables:
+#   RELEASE_TOKEN  protected, masked: project or group access token, scope api, role Maintainer if
+#                  tags are protected. Without it the job does not run.
+# Optional: TAG_PREFIX (default v).
+# Where scripts/release.py comes from: CI_TEMPLATES_RAW_URL if set (no auth), e.g.
+#   https://raw.githubusercontent.com/gustav0thethird/ci-templates/v1.0.0
+# otherwise this GitLab's CI_TEMPLATES_PROJECT_ID (URL-encoded path or numeric id, default
+# your-group%2Fci-templates) at CI_TEMPLATES_REF (default main), read with the job token, so that
+# project's job-token allowlist must include yours.
+
+.fetch_release_py: &fetch_release_py
+  - >-
+    python3 -c "import urllib.request as u,os;e=os.environ;b=e.get('CI_TEMPLATES_RAW_URL','').rstrip('/');
+    r=u.Request(b+'/scripts/release.py') if b else u.Request(e['CI_API_V4_URL']+'/projects/'+e['CI_TEMPLATES_PROJECT_ID']+'/repository/files/scripts%2Frelease.py/raw?ref='+e['CI_TEMPLATES_REF'],headers={'JOB-TOKEN':e['CI_JOB_TOKEN']});
+    open('/tmp/release.py','wb').write(u.urlopen(r,timeout=60).read())"
+
+release:
+  stage: .post
+  image: python:3.12-alpine
+  variables:
+    GIT_DEPTH: 0
+    CI_TEMPLATES_PROJECT_ID: your-group%2Fci-templates
+    CI_TEMPLATES_REF: main
+  before_script:
+    - apk add --no-cache git >/dev/null
+    - git config --global --add safe.directory "$CI_PROJECT_DIR"
+    - *fetch_release_py
+  script:
+    - python3 /tmp/release.py release
+  artifacts:
+    reports:
+      dotenv: release.env
+  resource_group: release
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push" && $RELEASE_TOKEN
