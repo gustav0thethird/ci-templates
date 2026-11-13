@@ -30,10 +30,11 @@ sast_semgrep() {
   [ -d "$rules" ] || git clone -q --depth 1 https://github.com/semgrep/semgrep-rules "$rules"
   rm -rf "$rules/stats" "$rules/.github" "$rules/scripts"
   for l in python javascript typescript generic dockerfile yaml bash; do [ -d "$rules/$l" ] && cfg="$cfg --config /rules/$l"; done
+  # The target `.` is required: with no target path semgrep 1.119 exits 2 before scanning.
   # shellcheck disable=SC2086
   docker run --rm -v "$PWD:/src" -v "$rules:/rules:ro" -w /src semgrep/semgrep:1.119.0 \
     semgrep scan $cfg --metrics off --error --jobs 2 --timeout 20 \
-    --exclude node_modules --exclude vendor --exclude "*.min.js" --exclude .next --exclude "*.test.*"
+    --exclude node_modules --exclude vendor --exclude "*.min.js" --exclude .next --exclude "*.test.*" .
 }
 
 vuln_trivy() {

@@ -79,11 +79,12 @@ sast_semgrep:
     - *enforce
     # Registry packs (p/default) need metrics on; use the OSS rules repo instead (no metrics sent).
     - git clone -q --depth 1 https://github.com/semgrep/semgrep-rules /tmp/rules && rm -rf /tmp/rules/stats /tmp/rules/.github /tmp/rules/scripts
-    - 'ls /tmp/rules | head -40'
     - 'cfg=""; for l in python javascript typescript generic dockerfile yaml bash; do if [ -d "/tmp/rules/$l" ]; then cfg="$cfg --config /tmp/rules/$l"; fi; done; echo "semgrep rule dirs:$cfg"'
     - 'if [ -z "$cfg" ]; then echo "QUALITY: no semgrep rules found in /tmp/rules"; exit 0; fi'
-    - rc=0; semgrep scan $cfg --metrics off --error --jobs 2 --max-memory 2500 --timeout 20 --gitlab-sast --output semgrep-sast.json --exclude node_modules --exclude vendor --exclude "*.min.js" --exclude .next --exclude "*.test.*" 2>semgrep.log || rc=$?
-    - 'echo "semgrep exit code: $rc"; grep -iE "error|finding|rules|ran " semgrep.log | tail -20; [ -s semgrep-sast.json ] && python3 -c "import json;d=json.load(open(\"semgrep-sast.json\"));print(len(d.get(\"vulnerabilities\",[])),\"findings\")" || true'
+    # The target `.` is required: with no target path semgrep 1.119 exits 2 in CI before scanning
+    # and prints nothing (not even with --debug), so no report is written.
+    - rc=0; semgrep scan $cfg --metrics off --error --jobs 2 --max-memory 2500 --timeout 20 --gitlab-sast --output semgrep-sast.json --exclude node_modules --exclude vendor --exclude "*.min.js" --exclude .next --exclude "*.test.*" . 2>semgrep.log || rc=$?
+    - 'echo "semgrep exit code: $rc"; grep -iE "error|finding|rules|ran " semgrep.log | tail -20 || true; [ -s semgrep-sast.json ] && python3 -c "import json;d=json.load(open(\"semgrep-sast.json\"));print(len(d.get(\"vulnerabilities\",[])),\"findings\")" || true'
     - enforce $rc
   artifacts: { when: always, paths: [semgrep-sast.json, semgrep.log], expire_in: 30 days }
 

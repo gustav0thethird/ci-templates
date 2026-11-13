@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # Two-pass, diff-aware MkDocs generator via an OpenAI-compatible endpoint
 # (OpenWebUI in this estate). Env: OPENAI_API_KEY / OPENAI_BASE_URL / OPENAI_MODEL,
-# optional REPO_NAME, DOCS_REPLAN=1, DOCS_MAX_PAGES (8), DOCS_MAX_FILES (400).
+# optional REPO_NAME, DOCS_REPLAN=1, DOCS_MAX_PAGES (8), DOCS_MAX_FILES (400),
+# DOCS_FALLBACK_MODEL, DOCS_TIMEOUT (300 s per call to OPENAI_MODEL), DOCS_FALLBACK_TIMEOUT (120 s).
 #
 # WHY TWO PASSES: a small sample of source files skews weak models - e.g. a repo's
 # own `.gitleaks.toml` made a secrets BROKER look like a secrets SCANNER. So:
@@ -17,7 +18,7 @@
 # The README defines the purpose; CI/lint/security-scanning config (.gitleaks.toml,
 # semgrep, .github workflows) is development tooling, NOT the product - the prompts
 # say so explicitly. No SDK - plain HTTP; needs python3 + pyyaml.
-import json, os, sys, subprocess, urllib.request, urllib.error, pathlib, fnmatch, hashlib
+import json, os, sys, subprocess, urllib.request, urllib.error, pathlib, fnmatch, hashlib, socket
 
 KEY   = os.environ.get("OPENAI_API_KEY")
 BASE  = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
@@ -39,12 +40,15 @@ def sh(*a): return run(*a)[1]
 FALLBACK = os.environ.get("DOCS_FALLBACK_MODEL", "qwen3.8-35b-a3b")
 WARN_EXIT = 3   # ai-docs.yml: allow_failure exit_codes [3] -> amber, not red
 
-def _post(model, prompt, temperature):
+TIMEOUT = int(os.environ.get("DOCS_TIMEOUT", "300"))
+FALLBACK_TIMEOUT = int(os.environ.get("DOCS_FALLBACK_TIMEOUT", "120"))
+
+def _post(model, prompt, temperature, timeout):
     body = json.dumps({"model": model, "messages": [{"role": "user", "content": prompt}],
                        "temperature": temperature}).encode()
     req = urllib.request.Request(f"{BASE}/chat/completions", data=body, method="POST")
     req.add_header("Authorization", f"Bearer {KEY}"); req.add_header("Content-Type", "application/json")
-    with urllib.request.urlopen(req, timeout=300) as r:
+    with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.load(r)["choices"][0]["message"]["content"].strip()
 
 class ModelUnavailable(Exception):
@@ -57,19 +61,37 @@ class ModelUnavailable(Exception):
 # image build that queued behind it waited for all of it.
 QUOTA_MARKERS = ("insufficient_quota", "credit_balance_exhausted")
 
+# Circuit breaker. A model that is out of credit, unreachable or timing out stays that way for
+# the rest of this run, so it is never called again: before this, every map batch re-tried the
+# out-of-credit MODEL and then waited out the fallback's 300 s timeout, and a run crawled for
+# ten minutes or more while holding a runner. Request-specific refusals (a 400 for an oversized
+# prompt, say) do not trip it.
+DEAD = {}   # model -> why
+
 def chat(prompt, temperature=0.2):
-    """MODEL first; on an HTTP error (no credits, a refused or oversized request) log the
-    response body and retry once on the local FALLBACK model."""
-    detail = ""
-    for model in [MODEL] + ([FALLBACK] if FALLBACK and FALLBACK != MODEL else []):
+    """MODEL first, then the local FALLBACK model. Raises ModelUnavailable as soon as every model
+    in the chain is dead (see DEAD); re-raises a request-specific error otherwise."""
+    chain = [MODEL] + ([FALLBACK] if FALLBACK and FALLBACK != MODEL else [])
+    last = None
+    for model in chain:
+        if model in DEAD:
+            continue
         try:
-            return _post(model, prompt, temperature)
+            return _post(model, prompt, temperature, TIMEOUT if model == MODEL else FALLBACK_TIMEOUT)
         except urllib.error.HTTPError as e:
             detail = e.read()[:400].decode(errors="replace")
             print(f"model {model}: HTTP {e.code} {detail}", file=sys.stderr, flush=True)
+            if e.code == 429 and any(m in detail for m in QUOTA_MARKERS):
+                DEAD[model] = f"out of credit (HTTP 429 {detail[:120]})"
+            elif e.code in (401, 403):
+                DEAD[model] = f"rejected the key (HTTP {e.code})"
             last = e
-    if last.code == 429 and any(m in detail for m in QUOTA_MARKERS):
-        raise ModelUnavailable(f"HTTP {last.code} {detail[:200]}")
+        except (urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError) as e:
+            print(f"model {model}: unreachable or too slow ({type(e).__name__}: {e})", file=sys.stderr, flush=True)
+            DEAD[model] = f"unreachable or too slow ({type(e).__name__})"
+            last = e
+    if all(m in DEAD for m in chain):
+        raise ModelUnavailable("; ".join(f"{m}: {DEAD[m]}" for m in chain))
     raise last
 
 def extract_json(s):
@@ -241,6 +263,9 @@ def make_plan():
 
 try:
     plan = make_plan()
+except ModelUnavailable as e:
+    print(f"docs model unavailable, stopping the run: {e}", file=sys.stderr, flush=True)
+    sys.exit(WARN_EXIT)
 except Exception as e:  # a docs problem must never turn the default branch red
     print(f"WARNING: could not plan the docs ({type(e).__name__}: {e}); docs left unchanged.", file=sys.stderr)
     sys.exit(WARN_EXIT)
@@ -283,6 +308,9 @@ for page in plan["pages"]:
     if needs(page):
         try:
             write_page(page); built.append(page["path"])
+        except ModelUnavailable as e:
+            print(f"docs model unavailable, stopping the run: {e}", file=sys.stderr, flush=True)
+            sys.exit(WARN_EXIT)
         except Exception as e:
             print(f"  ! {page['path']}: {e}")
     else:
