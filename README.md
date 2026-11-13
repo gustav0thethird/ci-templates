@@ -12,19 +12,29 @@ a GitHub action with the same name, running the same script or the same tool ver
 | GitOps image-tag bump | `gitlab/deploy-bump.yml` | |
 | AI docs, code graph, GitHub mirror | `gitlab/ai-docs.yml`, `gitlab/graphify.yml`, `gitlab/mirror.yml` | |
 
-GitLab jobs run in a fixed order. Only the stages every repo already has are used (`.pre`, `test`,
-`.post`), so repos with their own `stages:` need no changes, and `needs:` chains order the jobs inside
-`test`:
+GitLab pipelines run in stages, each one waiting for the one before:
 
 ```
-.pre   mr_description
-test   lint: py_ruff, py_vulture, js_quality, sh_shellcheck, docker_hadolint, yaml_lint
-         -> security: secrets_gitleaks, sast_semgrep, vuln_trivy, py_audit, k8s_kubeconform
-           -> ai_docs, graphify -> ai_docs_review -> mirror_to_github
-.post  release
+.pre      mr_description
+lint      py_ruff, py_vulture, js_quality, sh_shellcheck, docker_hadolint, yaml_lint, k8s_kubeconform
+test      your repo's own tests
+security  secrets_gitleaks, sast_semgrep, vuln_trivy, py_audit
+build     your images
+deploy    deploy-bump (and your deploy jobs)
+docs      ai_docs, ai_docs_review, graphify
+mirror    mirror_to_github (runs even when earlier stages failed, so GitHub never falls behind)
+.post     release
 ```
 
-Quality jobs stay `allow_failure`, so a red lint job keeps the order without blocking docs or the mirror.
+Every `gitlab/` template declares this `stages:` list, so any combination of them works. A repo that
+declares its own `stages:` must include these names in this order (adding its own between them).
+Quality jobs are `allow_failure` until `QUALITY_ENFORCE=1`, so findings show without blocking later
+stages; a failing `mr_description` in `.pre` does block them.
+
+**v1 compatibility.** The root files (`quality.yml`, `ai-docs.yml`, `graphify.yml`, `mirror.yml`,
+`deploy-bump.yml`) are frozen at **v1.0.1**: everything in `test`, ordered with `needs:`, which fits
+repos with their own `stages:` lists. Move a repo to v2 by including `gitlab/<name>.yml` with
+`ref: v2.0.0` (and the stage names above, if it declares `stages:`).
 
 Shared scripts live in `scripts/` (standard-library Python). The root-level `ai-docs.yml`,
 `graphify.yml`, `mirror.yml`, `quality.yml` and `deploy-bump.yml` are one-line includes of their
@@ -37,17 +47,17 @@ GitLab, same instance:
 ```yaml
 include:
   - project: your-group/ci-templates
-    ref: v1.0.0            # or main
-    file: [gitlab/quality.yml, gitlab/mr-checks.yml, gitlab/release.yml]
+    ref: v2.0.0            # or main
+    file: [gitlab/mr-checks.yml, gitlab/quality.yml, gitlab/release.yml]
 ```
 
 GitLab, any other instance (scripts are then read from GitHub: set
-`CI_TEMPLATES_RAW_URL=https://raw.githubusercontent.com/gustav0thethird/ci-templates/v1.0.0`):
+`CI_TEMPLATES_RAW_URL=https://raw.githubusercontent.com/gustav0thethird/ci-templates/v2.0.0`):
 
 ```yaml
 include:
-  - remote: https://raw.githubusercontent.com/gustav0thethird/ci-templates/v1.0.0/gitlab/mr-checks.yml
-  - remote: https://raw.githubusercontent.com/gustav0thethird/ci-templates/v1.0.0/gitlab/release.yml
+  - remote: https://raw.githubusercontent.com/gustav0thethird/ci-templates/v2.0.0/gitlab/mr-checks.yml
+  - remote: https://raw.githubusercontent.com/gustav0thethird/ci-templates/v2.0.0/gitlab/release.yml
 ```
 
 GitHub Actions:
@@ -58,12 +68,12 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: gustav0thethird/ci-templates/github/quality@v1.0.0
+      - uses: gustav0thethird/ci-templates/github/quality@v2.0.0
   pr-description:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     steps:
-      - uses: gustav0thethird/ci-templates/github/mr-checks@v1.0.0
+      - uses: gustav0thethird/ci-templates/github/mr-checks@v2.0.0
 ```
 
 and a `release` job as shown at the top of `github/release/action.yml`.
@@ -72,7 +82,7 @@ and a `release` job as shown at the top of `github/release/action.yml`.
 
 Merge requests here use the same rules: fill in `Default.md`, and put `[release:patch]`,
 `[release:minor]` or `[release:major]` in the title to cut a release when it merges. Pin a tag
-(`v1.0.0`) rather than `main` from outside the your group.
+(`v2.0.0`) rather than `main` from outside the your group.
 
 ## ai-docs.yml
 

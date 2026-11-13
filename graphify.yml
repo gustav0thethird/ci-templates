@@ -1,4 +1,8 @@
-# Moved to gitlab/graphify.yml. Kept here so existing `include: { project: your-group/ci-templates, file: graphify.yml }`
-# lines keep working; new repos should include gitlab/graphify.yml.
+# Kept so existing `include: { project: your-group/ci-templates, file: graphify.yml }` lines keep working, frozen
+# at v1.0.1: everything in the `test` stage, ordered with needs. That fits repos that declare their
+# own `stages:`. For the staged layout (lint, test, security, build, deploy, docs, mirror), include
+# gitlab/graphify.yml from a v2 tag instead and add those stage names if your repo declares `stages:`.
 include:
-  - local: gitlab/graphify.yml
+  - project: your-group/ci-templates
+    ref: v1.0.1
+    file: gitlab/graphify.yml

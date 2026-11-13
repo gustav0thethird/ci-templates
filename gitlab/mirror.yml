@@ -15,10 +15,14 @@
 #   DESTINATION_TOKEN (masked) - a GitHub PAT with repo scope
 # Optional: GITHUB_USER (defaults to gustav0thethird).
 
+# Stages shared by every template (identical in each file, so any combination works). A repo
+# that declares its own `stages:` must list these names too, in this order, adding its own.
+stages: [.pre, lint, test, security, build, deploy, docs, mirror, .post]
+
 mirror_to_github:
-  # Regular stage (not .post): a pipeline of only .pre/.post jobs is dropped as
-  # empty, and this is often the sole CI. `test` is a default stage.
-  stage: test
+  # Its own stage after docs, so GitHub gets the post-docs state. A regular stage, not .post:
+  # a pipeline of only .pre/.post jobs is dropped as empty, and this is often the sole CI.
+  stage: mirror
   # Pinned (latest resolved to 3.24 on 2026-10-30, so the layers are already cached).
   image: alpine:3.24
   # The Alpine CDN once hung this job for 17 minutes (TLS error) and every
@@ -29,23 +33,6 @@ mirror_to_github:
     GITHUB_USER: gustav0thethird
   # A non-fast-forward push (divergence) reports but never blocks the pipeline.
   allow_failure: true
-  # Mirror LAST - only after Document Duck's doc jobs have finished all their
-  # steps (generate + self-merge, then review), so GitHub receives the completed
-  # post-docs state and never races the doc self-merge. `optional` so a repo that
-  # includes only mirror.yml (no ai-docs) still runs the mirror normally.
-  # Also after the quality and graphify jobs, so the mirror is the last job in `test`.
-  needs:
-    - job: ai_docs
-      optional: true
-    - job: ai_docs_review
-      optional: true
-    - job: graphify_publish
-      optional: true
-    - { job: secrets_gitleaks, optional: true }
-    - { job: sast_semgrep, optional: true }
-    - { job: vuln_trivy, optional: true }
-    - { job: py_audit, optional: true }
-    - { job: k8s_kubeconform, optional: true }
   before_script:
     # Two minutes on the default mirror, then one retry on a second mirror.
     - timeout 120 apk add --no-cache git curl >/dev/null || timeout 120 apk add --no-cache -X "https://dl-2.alpinelinux.org/alpine/v$(cut -d. -f1,2 /etc/alpine-release)/main" git curl >/dev/null
@@ -54,7 +41,8 @@ mirror_to_github:
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
       when: never
-    - when: on_success
+    # Even when tests or docs failed: GitHub must not fall behind the default branch.
+    - when: always
   script:
     - |
       set -e

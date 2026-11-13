@@ -13,7 +13,7 @@
 #       outputs: { released: "${{ steps.cut.outputs.released }}", version: "${{ steps.cut.outputs.version }}" }
 #       steps:
 #         - id: cut
-#           uses: gustav0thethird/ci-templates/github/release@v1.0.0
+#           uses: gustav0thethird/ci-templates/github/release@v2.0.0
 #           with: { sha: "${{ github.event.workflow_run.head_sha }}" }
 #
 # A tag created with GITHUB_TOKEN does not start other workflows: publish from these outputs.

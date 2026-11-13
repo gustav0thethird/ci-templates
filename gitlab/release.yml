@@ -4,7 +4,7 @@
 #     - project: your-group/ci-templates
 #       file: gitlab/release.yml
 #   # anywhere else, by URL (pin a tag):
-#     - remote: https://raw.githubusercontent.com/gustav0thethird/ci-templates/v1.0.0/gitlab/release.yml
+#     - remote: https://raw.githubusercontent.com/gustav0thethird/ci-templates/v2.0.0/gitlab/release.yml
 #
 # The GitHub twin is github/release.
 #
@@ -21,10 +21,14 @@
 #                  tags are protected. Without it the job does not run.
 # Optional: TAG_PREFIX (default v).
 # Where scripts/release.py comes from: CI_TEMPLATES_RAW_URL if set (no auth), e.g.
-#   https://raw.githubusercontent.com/gustav0thethird/ci-templates/v1.0.0
+#   https://raw.githubusercontent.com/gustav0thethird/ci-templates/v2.0.0
 # otherwise this GitLab's CI_TEMPLATES_PROJECT_ID (URL-encoded path or numeric id, default
 # your-group%2Fci-templates) at CI_TEMPLATES_REF (default main), read with the job token, so that
 # project's job-token allowlist must include yours.
+
+# Stages shared by every template (identical in each file, so any combination works). A repo
+# that declares its own `stages:` must list these names too, in this order, adding its own.
+stages: [.pre, lint, test, security, build, deploy, docs, mirror, .post]
 
 .fetch_release_py: &fetch_release_py
   - >-

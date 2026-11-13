@@ -1,14 +1,11 @@
-# Standardised your-org CI, run against this checkout's own templates so a change is tested by its MR:
+# Standardised your-org CI, run against this checkout's own gitlab/ templates so a change is tested by its MR:
 # AI documentation (multi-page MkDocs + Backstage catalog, self-merging), FF-only GitHub mirror,
 # code quality, the MR description check and title-driven releases.
 include:
-  # The root stubs, included the way the estate's repos include them (a project include whose file
-  # nests `include: local: gitlab/...`), at this pipeline's own commit: every pipeline here proves
-  # the consumer path still resolves.
-  - project: your-group/ci-templates
-    ref: $CI_COMMIT_SHA
-    file: [ai-docs.yml, mirror.yml, quality.yml]
   - local: gitlab/mr-checks.yml
+  - local: gitlab/quality.yml
+  - local: gitlab/ai-docs.yml
+  - local: gitlab/mirror.yml
   - local: gitlab/release.yml
 
 unit_tests:

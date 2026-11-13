@@ -1,7 +1,7 @@
 # Pull-request description check, the GitHub twin of gitlab/mr-checks.yml. In a workflow that runs
 # on pull_request:
 #
-#   - uses: gustav0thethird/ci-templates/github/mr-checks@v1.0.0
+#   - uses: gustav0thethird/ci-templates/github/mr-checks@v2.0.0
 #
 # and copy github/templates/Default.md to .github/pull_request_template.md (GitHub's default
 # template name), which GitHub then pre-fills into every new PR.

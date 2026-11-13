@@ -30,6 +30,10 @@
 include:
   - local: gitlab/graphify.yml
 
+# Stages shared by every template (identical in each file, so any combination works). A repo
+# that declares its own `stages:` must list these names too, in this order, adding its own.
+stages: [.pre, lint, test, security, build, deploy, docs, mirror, .post]
+
 .ai_docs_rules: &ai_docs_rules
   rules:
     # This is often the ONLY CI in a repo, so the pipeline must never be empty
@@ -49,17 +53,9 @@ include:
 
 .ai_docs_base: &ai_docs_base
   # A regular stage, not .post: a pipeline made up ONLY of .pre/.post jobs is
-  # dropped by GitLab as empty, and for most repos this is the only CI. `test`
-  # is a default stage (present whenever the repo declares no custom `stages:`).
-  stage: test
+  # dropped by GitLab as empty, and for most repos this is the only CI.
+  stage: docs
   image: python:3.12-slim
-  # After the quality jobs (lint, then security) when the repo includes quality.yml.
-  needs:
-    - { job: secrets_gitleaks, optional: true }
-    - { job: sast_semgrep, optional: true }
-    - { job: vuln_trivy, optional: true }
-    - { job: py_audit, optional: true }
-    - { job: k8s_kubeconform, optional: true }
   variables:
     GIT_STRATEGY: clone
     GIT_DEPTH: "20"

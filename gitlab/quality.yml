@@ -28,8 +28,11 @@
 # default branch only, one at a time, so the 2-job CI cap is not swamped.
 # Opt out of a job: set QUALITY_SKIP to a comma list of job names.
 
+# Stages shared by every template (identical in each file, so any combination works). A repo
+# that declares its own `stages:` must list these names too, in this order, adding its own.
+stages: [.pre, lint, test, security, build, deploy, docs, mirror, .post]
+
 .quality_base:
-  stage: test
   interruptible: true
   timeout: 15m
   allow_failure: true
@@ -39,23 +42,15 @@
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
 
-# Jobs run in two phases inside the `test` stage (which every repo has, custom `stages:` or not):
-# lint first, then the security scans once lint has finished. Later templates chain on after them
-# (ai-docs, graphify, then the mirror), so a pipeline runs in order instead of all at once. The
-# jobs stay allow_failure, so a red lint job orders the pipeline without blocking it.
+# Lint jobs run in the `lint` stage, the scans in `security` (after the repo's own `test` stage).
+# They stay allow_failure, so findings show without blocking later stages, until QUALITY_ENFORCE=1.
 .quality_lint:
   extends: .quality_base
-  needs: []
+  stage: lint
 
 .quality_security:
   extends: .quality_base
-  needs:
-    - { job: py_ruff, optional: true }
-    - { job: py_vulture, optional: true }
-    - { job: js_quality, optional: true }
-    - { job: sh_shellcheck, optional: true }
-    - { job: docker_hadolint, optional: true }
-    - { job: yaml_lint, optional: true }
+  stage: security
 
 # Lets a job turn its findings into a failure only when QUALITY_ENFORCE=1.
 .quality_enforce: &enforce |
@@ -238,7 +233,7 @@ yaml_lint:
     - enforce $rc
 
 k8s_kubeconform:
-  extends: .quality_security
+  extends: .quality_lint
   image: { name: "ghcr.io/yannh/kubeconform:v0.7.0-alpine", entrypoint: [""] }
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event" || $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH

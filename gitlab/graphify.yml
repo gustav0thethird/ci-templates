@@ -16,16 +16,13 @@
 #                    push the published graph.
 # Opt out per repo: GRAPHIFY_DISABLED=1.
 
+# Stages shared by every template (identical in each file, so any combination works). A repo
+# that declares its own `stages:` must list these names too, in this order, adding its own.
+stages: [.pre, lint, test, security, build, deploy, docs, mirror, .post]
+
 .graphify_base:
-  stage: test
+  stage: docs
   image: python:3.12-slim
-  # After the quality jobs (lint, then security) when the repo includes quality.yml.
-  needs:
-    - { job: secrets_gitleaks, optional: true }
-    - { job: sast_semgrep, optional: true }
-    - { job: vuln_trivy, optional: true }
-    - { job: py_audit, optional: true }
-    - { job: k8s_kubeconform, optional: true }
   allow_failure: true
   interruptible: true
   timeout: 15m
