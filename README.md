@@ -10,6 +10,7 @@ a GitHub action with the same name, running the same script or the same tool ver
 | Title-driven releases (`[release:patch\|minor\|major]`), notes listing every MR/PR since the last release | `gitlab/release.yml` | `github/release` |
 | MR/PR description template | `gitlab/templates/Default.md` → `.gitlab/merge_request_templates/Default.md` | `github/templates/Default.md` → `.github/pull_request_template.md` |
 | GitOps image-tag bump | `gitlab/deploy-bump.yml` | |
+| Stay on the latest release with every template (managed `.gitlab/ci-templates.yml`, auto-merged MR) | `gitlab/ci-templates-update.yml` | |
 | AI docs, code graph, GitHub mirror | `gitlab/ai-docs.yml`, `gitlab/graphify.yml`, `gitlab/mirror.yml` | |
 
 GitLab pipelines run in stages, each one waiting for the one before:
@@ -23,7 +24,7 @@ build     your images
 deploy    deploy-bump (and your deploy jobs)
 docs      ai_docs, ai_docs_review, graphify
 mirror    mirror_to_github (runs even when earlier stages failed, so GitHub never falls behind)
-.post     release
+.post     release, ci_templates_update
 ```
 
 Every `gitlab/` template declares this `stages:` list, so any combination of them works. A repo that
@@ -42,7 +43,27 @@ Shared scripts live in `scripts/` (standard-library Python). The root-level `ai-
 
 ## Using it
 
-GitLab, same instance:
+**Recommended (GitLab): every template, always the latest release.** Include one generated file
+and let `ci_templates_update` keep it current:
+
+```yaml
+# .gitlab-ci.yml
+include:
+  - local: .gitlab/ci-templates.yml   # generated: never edit by hand
+# the repo's own jobs (test, build, ...) go here
+```
+
+Create `.gitlab/ci-templates.yml` once with `python3 scripts/ci-templates-update.py render` (it needs
+`CI_API_V4_URL`, `RELEASE_TOKEN` and `CI_PROJECT_ID` in the environment), or copy it from a repo that has one.
+It includes every `gitlab/*.yml` at the latest release tag and pins `CI_TEMPLATES_REF` to that tag on
+every job that downloads a script, so YAML and scripts always come from the same release. On each
+default-branch pipeline `ci_templates_update` re-renders it for the newest release (and syncs the MR
+template); if anything changed it opens an MR from `ci-templates/update` and sets it to merge when its
+pipeline passes. Leave templates out with `CI_TEMPLATES_EXCLUDE=mirror.yml,...`.
+
+Needs `RELEASE_TOKEN` (protected, masked, scope `api`, Maintainer), the same token `release` uses.
+
+GitLab, same instance, choosing templates by hand:
 
 ```yaml
 include:

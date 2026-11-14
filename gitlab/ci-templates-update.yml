@@ -1,0 +1,51 @@
+# Keeps a repo on the latest ci-templates release, with every template included. A repo opts in
+# once, by including a generated file instead of naming templates itself:
+#
+#   # .gitlab-ci.yml
+#   include:
+#     - local: .gitlab/ci-templates.yml     # generated, never edited by hand
+#
+# and bootstraps that file with `python3 scripts/ci-templates-update.py render` (or by copying a
+# repo that has one). .gitlab/ci-templates.yml includes this file, so from then on:
+#
+#   ci_templates_update  (default branch, stage .post, every pipeline but MRs) looks up the latest
+#                        ci-templates release and re-renders .gitlab/ci-templates.yml for it: every
+#                        gitlab/*.yml at that tag (minus CI_TEMPLATES_EXCLUDE), with CI_TEMPLATES_REF
+#                        pinned so downloaded scripts match the YAML. It syncs the MR template too.
+#                        If anything changed it force-pushes branch ci-templates/update, opens (or
+#                        updates) an MR with a filled-in description, and sets it to merge when its
+#                        pipeline succeeds. Up to date: a no-op. Never runs in ci-templates itself.
+#
+# CI variables:
+#   RELEASE_TOKEN  protected, masked: scope api, Developer or above. Without it the job does not run.
+# Optional: CI_TEMPLATES_EXCLUDE (comma-separated names, e.g. mirror.yml), CI_TEMPLATES_AUTOMERGE=0
+#   (leave the MR for a human), CI_TEMPLATES_PROJECT / CI_TEMPLATES_PROJECT_ID (another copy).
+
+# Stages shared by every template (identical in each file, so any combination works). A repo
+# that declares its own `stages:` must list these names too, in this order, adding its own.
+stages: [.pre, lint, test, security, build, deploy, docs, mirror, .post]
+
+ci_templates_update:
+  stage: .post
+  image: python:3.12-alpine
+  timeout: 10m
+  # Following ci-templates must never be held back by this repo's own failing jobs, and a failure
+  # here (GitLab API hiccup) must never fail the repo's pipeline.
+  allow_failure: true
+  resource_group: ci-templates-update
+  variables:
+    GIT_STRATEGY: none
+    CI_TEMPLATES_PROJECT_ID: your-group%2Fci-templates
+    CI_TEMPLATES_REF: main
+  before_script:
+    - >-
+      python3 -c "import urllib.request as u,os;e=os.environ;
+      r=u.Request(e['CI_API_V4_URL']+'/projects/'+e['CI_TEMPLATES_PROJECT_ID']+'/repository/files/scripts%2Fci-templates-update.py/raw?ref='+e['CI_TEMPLATES_REF'],headers={'JOB-TOKEN':e['CI_JOB_TOKEN']});
+      open('/tmp/ci-templates-update.py','wb').write(u.urlopen(r,timeout=60).read())"
+  script:
+    - python3 /tmp/ci-templates-update.py
+  rules:
+    - if: $CI_PROJECT_PATH == "your-group/ci-templates"
+      when: never
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE != "merge_request_event" && $RELEASE_TOKEN
+      when: always
