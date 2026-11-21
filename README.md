@@ -99,6 +99,30 @@ jobs:
 
 and a `release` job as shown at the top of `github/release/action.yml`.
 
+## Release token
+
+`gitlab/release.yml` needs `RELEASE_TOKEN` to tag releases. `gitlab/mr-checks.yml` also uses it,
+when visible, to read the full MR description (the `CI_MERGE_REQUEST_DESCRIPTION` variable is cut
+at 2700 characters). Set it once for every project:
+
+| | |
+|---|---|
+| where | CI/CD variable `RELEASE_TOKEN` on your top-level GitLab group (Settings → CI/CD → Variables), inherited by every project and subgroup |
+| flags | protected (only protected branches and tags see it: `release` runs on the default branch, so it does; MR pipelines from unprotected branches do not, and `mr_description` falls back to the cut variable), masked, all environments |
+| value | the **release-bot** group access token on that group: role Maintainer (can create tags, including protected ones), scopes `api`, `write_repository`, set an expiry and rotate it |
+| used by | `release` (tags releases), `ci_templates_update` (opens and auto-merges the template-update MRs), and `mr_description` where the variable is visible |
+
+A project-level `RELEASE_TOKEN` overrides the group one for that project; your-group/ci-templates still
+has one (a `release-bot` project access token, has an expiry), which can go once the group
+token is the only one wanted.
+
+**Rotate** before expiry: Group → Settings → Access tokens → rotate `release-bot` (or create a new
+one with the same role and scopes), paste the new value into the group variable, then revoke the old
+token. Nothing else changes; the next default-branch pipeline uses it.
+
+**Outside your group:** create a project or group access token (Maintainer, `api`) and store it as a
+protected, masked `RELEASE_TOKEN` variable. Without it the `release` job does not run.
+
 ## Releases of this repository
 
 Merge requests here use the same rules: fill in `Default.md`, and put `[release:patch]`,

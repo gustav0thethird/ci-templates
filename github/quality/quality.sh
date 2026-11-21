@@ -98,8 +98,12 @@ Y
 }
 
 k8s_kubeconform() {
-  local files
-  files=$(find apps deploy -name "*.yaml" -not -path "*/templates/*" -not -name "kustomization.yaml" -not -name "values*.yaml" -not -name "Chart.yaml" 2>/dev/null)
+  local files dirs="" d
+  # Only the folders that exist: find exits 1 on a missing one (Helm-only repos have no apps/).
+  for d in apps deploy; do [ -d "$d" ] && dirs="$dirs $d"; done
+  [ -z "$dirs" ] && return 0
+  # shellcheck disable=SC2086
+  files=$(find $dirs -name "*.yaml" -not -path "*/templates/*" -not -name "kustomization.yaml" -not -name "values*.yaml" -not -name "Chart.yaml")
   [ -z "$files" ] && return 0
   # shellcheck disable=SC2086
   dk ghcr.io/yannh/kubeconform:v0.7.0-alpine -summary -strict=false -ignore-missing-schemas -schema-location default \

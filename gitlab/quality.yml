@@ -241,9 +241,14 @@ k8s_kubeconform:
   script:
     - *enforce
     - |
-      files=$(find apps deploy -name "*.yaml" -not -path "*/templates/*" -not -name "kustomization.yaml" -not -name "values*.yaml" -not -name "Chart.yaml" 2>/dev/null)
-      rc=0; [ -n "$files" ] && kubeconform -summary -strict=false -ignore-missing-schemas \
+      # Only the folders that exist: find exits 1 on a missing one (a Helm-only repo has
+      # deploy/ but no apps/), which under the job's `set -e` killed it before kubeconform.
+      dirs=""; for d in apps deploy; do [ -d "$d" ] && dirs="$dirs $d"; done
+      files=$(find $dirs -name "*.yaml" -not -path "*/templates/*" -not -name "kustomization.yaml" -not -name "values*.yaml" -not -name "Chart.yaml")
+      rc=0
+      if [ -z "$files" ]; then echo "k8s_kubeconform: no plain manifests (Helm templates are checked by the repo's own helm lint)"
+      else kubeconform -summary -strict=false -ignore-missing-schemas \
         -schema-location default \
         -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
-        $files || rc=$?
+        $files || rc=$?; fi
     - enforce $rc
